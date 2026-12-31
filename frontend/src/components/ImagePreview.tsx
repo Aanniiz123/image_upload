@@ -1,7 +1,7 @@
 import { useEffect } from 'react'
-import { ArrowDownToLine, CalendarDays, FileImage, HardDrive, Trash2, X } from 'lucide-react'
+import { ArrowDownToLine, CalendarDays, FileImage, HardDrive, LoaderCircle, Trash2, X } from 'lucide-react'
 import type { ImageRecord } from '../types/image'
-import { imageFileUrl } from '../lib/api'
+import { useAuthenticatedImage } from '../lib/useAuthenticatedImage'
 
 type ImagePreviewProps = {
   image: ImageRecord
@@ -18,7 +18,7 @@ export function ImagePreview({ image, onClose, onDelete }: ImagePreviewProps) {
     return () => window.removeEventListener('keydown', closeOnEscape)
   }, [onClose])
 
-  const fileUrl = imageFileUrl(image)
+  const { src: fileUrl, error: imageError } = useAuthenticatedImage(image)
 
   return (
     <div
@@ -34,11 +34,17 @@ export function ImagePreview({ image, onClose, onDelete }: ImagePreviewProps) {
         role="dialog"
       >
         <div className="flex min-h-[280px] items-center justify-center bg-[#10100f] p-4 sm:p-8">
-          <img
-            alt={image.filename}
-            className="max-h-[72vh] max-w-full rounded-lg object-contain"
-            src={fileUrl}
-          />
+          {fileUrl ? (
+            <img
+              alt={image.filename}
+              className="max-h-[72vh] max-w-full rounded-lg object-contain"
+              src={fileUrl}
+            />
+          ) : imageError ? (
+            <p className="text-sm text-red-200" role="alert">{imageError}</p>
+          ) : (
+            <LoaderCircle aria-label="Loading image" className="h-6 w-6 animate-spin text-[#f4cc45]" />
+          )}
         </div>
         <div className="flex flex-col border-t border-white/[0.07] p-5 md:border-l md:border-t-0 md:p-6">
           <div className="flex items-start justify-between gap-3">
@@ -62,9 +68,12 @@ export function ImagePreview({ image, onClose, onDelete }: ImagePreviewProps) {
           </dl>
           <div className="mt-auto flex flex-col gap-2 pt-8">
             <a
-              className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-[#f4cc45] px-4 text-xs font-semibold text-[#17160f] transition hover:bg-[#ffda5c]"
               download={image.filename}
-              href={fileUrl}
+              href={fileUrl || undefined}
+              aria-disabled={!fileUrl}
+              className={`inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-[#f4cc45] px-4 text-xs font-semibold text-[#17160f] transition hover:bg-[#ffda5c] ${
+                fileUrl ? '' : 'pointer-events-none opacity-50'
+              }`}
             >
               <ArrowDownToLine aria-hidden="true" className="h-4 w-4" />
               Download original

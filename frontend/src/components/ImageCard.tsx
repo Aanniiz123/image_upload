@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Image as ImageIcon, MoreHorizontal, Trash2 } from 'lucide-react'
 import type { ImageRecord } from '../types/image'
-import { imageFileUrl } from '../lib/api'
+import { useAuthenticatedImage } from '../lib/useAuthenticatedImage'
 
 type ImageCardProps = {
   image: ImageRecord
@@ -12,6 +12,7 @@ type ImageCardProps = {
 export function ImageCard({ image, onPreview, onDelete }: ImageCardProps) {
   const [imageFailed, setImageFailed] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
+  const { src: imageSrc, error: imageError } = useAuthenticatedImage(image)
 
   return (
     <article className="group min-w-0">
@@ -21,16 +22,19 @@ export function ImageCard({ image, onPreview, onDelete }: ImageCardProps) {
         onClick={onPreview}
         type="button"
       >
-        {!imageFailed ? (
+        {!imageFailed && imageSrc ? (
           <img
             alt={image.filename}
             className="h-full w-full object-cover transition duration-500 group-hover:scale-[1.04]"
             loading="lazy"
             onError={() => setImageFailed(true)}
-            src={imageFileUrl(image)}
+            src={imageSrc}
           />
         ) : (
-          <span className="flex h-full items-center justify-center text-[#77766d]">
+          <span
+            className="flex h-full items-center justify-center text-[#77766d]"
+            title={imageError || undefined}
+          >
             <ImageIcon aria-hidden="true" className="h-8 w-8" />
           </span>
         )}

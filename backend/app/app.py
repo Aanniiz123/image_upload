@@ -3,6 +3,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import text
 from app.database import get_db
+from app.router.auth import router as auth_router
 from app.router.image_upload import router as image_router
 
 
@@ -24,6 +25,7 @@ app.add_middleware(
 )
 
 app.include_router(image_router)
+app.include_router(auth_router)
 
 @app.get("/")
 def health_check():

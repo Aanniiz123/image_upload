@@ -1,14 +1,40 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { AlertCircle, ImagePlus, LoaderCircle } from 'lucide-react'
+import {
+  createUserWithEmailAndPassword,
+  GoogleAuthProvider,
+  onAuthStateChanged,
+  reload,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  type User,
+} from 'firebase/auth'
+import { AuthScreen } from './components/AuthScreen'
 import { AppSidebar } from './components/AppSidebar'
 import { ImageGallery } from './components/ImageGallery'
 import { ImagePreview } from './components/ImagePreview'
 import { Topbar } from './components/Topbar'
 import { UploadDropzone } from './components/UploadDropzone'
-import { deleteImage, fetchImages, fetchServiceStatus, uploadImage } from './lib/api'
+import {
+  deleteImage,
+  fetchImages,
+  fetchServiceStatus,
+  sendEmailOtp,
+  syncAuthenticatedUser,
+  uploadImage,
+  verifyEmailOtp,
+} from './lib/api'
+import { firebaseAuth, isFirebaseConfigured } from './lib/firebase'
+import type { AuthUser } from './types/auth'
 import type { ImageRecord, LibraryFilter } from './types/image'
 
 function App() {
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null)
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null)
+  const [isAuthLoading, setIsAuthLoading] = useState(isFirebaseConfigured)
+  const [authError, setAuthError] = useState('')
+  const [needsEmailOtp, setNeedsEmailOtp] = useState(false)
   const [images, setImages] = useState<ImageRecord[]>([])
   const [filter, setFilter] = useState<LibraryFilter>('all')
   const [search, setSearch] = useState('')
@@ -18,6 +44,53 @@ function App() {
   const [isOnline, setIsOnline] = useState<boolean | null>(null)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+
+  useEffect(() => {
+    if (!firebaseAuth) return
+
+    let active = true
+    const unsubscribe = onAuthStateChanged(firebaseAuth, (user) => {
+      if (!active) return
+      setFirebaseUser(user)
+      setAuthUser(null)
+      setAuthError('')
+      setNeedsEmailOtp(false)
+      setImages([])
+      setSelectedImage(null)
+      setIsLoading(Boolean(user))
+      setIsOnline(null)
+      setError('')
+      if (!user) {
+        setIsAuthLoading(false)
+        return
+      }
+
+      setIsAuthLoading(true)
+      void (async () => {
+        try {
+          const emailPasswordUser = user.providerData.some(
+            (provider) => provider.providerId === 'password',
+          )
+          if (emailPasswordUser) await reload(user)
+          if (emailPasswordUser && !user.emailVerified) {
+            setNeedsEmailOtp(true)
+            return
+          }
+          const profile = await syncAuthenticatedUser(await user.getIdToken())
+          if (active) setAuthUser(profile)
+        } catch (cause: unknown) {
+          if (active) setAuthError(cause instanceof Error ? cause.message : 'Google sign-in failed.')
+        } finally {
+          if (active) setIsAuthLoading(false)
+        }
+      })()
+    })
+
+    return () => {
+      active = false
+      unsubscribe()
+    }
+  }, [])
 
   const refreshImages = useCallback(async () => {
     setIsLoading(true)
@@ -34,6 +107,8 @@ function App() {
   }, [])
 
   useEffect(() => {
+    if (!authUser) return
+
     let active = true
     void fetchImages()
       .then((items) => {
@@ -61,7 +136,7 @@ function App() {
     return () => {
       active = false
     }
-  }, [])
+  }, [authUser])
 
   const visibleImages = useMemo(() => {
     const query = search.trim().toLowerCase()
@@ -70,6 +145,109 @@ function App() {
   }, [filter, images, search])
 
   const totalSize = images.reduce((total, image) => total + image.size, 0)
+
+  async function handleGoogleSignIn() {
+    if (!firebaseAuth) return
+    setAuthError('')
+    try {
+      if (firebaseUser) {
+        const profile = await syncAuthenticatedUser(await firebaseUser.getIdToken(true))
+        setAuthUser(profile)
+        return
+      }
+      const provider = new GoogleAuthProvider()
+      provider.setCustomParameters({ prompt: 'select_account' })
+      await signInWithPopup(firebaseAuth, provider)
+    } catch (cause) {
+      setAuthError(cause instanceof Error ? cause.message : 'Google sign-in failed.')
+    }
+  }
+
+  async function handleEmailRegister(email: string, password: string) {
+    if (!firebaseAuth) return
+    setAuthError('')
+    try {
+      const credential = await createUserWithEmailAndPassword(firebaseAuth, email, password)
+      setFirebaseUser(credential.user)
+      setNeedsEmailOtp(true)
+      await sendEmailOtp(await credential.user.getIdToken())
+    } catch (cause) {
+      setAuthError(cause instanceof Error ? cause.message : 'Could not create your account.')
+    }
+  }
+
+  async function handleEmailSignIn(email: string, password: string) {
+    if (!firebaseAuth) return
+    setAuthError('')
+    try {
+      const credential = await signInWithEmailAndPassword(firebaseAuth, email, password)
+      if (
+        credential.user.providerData.some((provider) => provider.providerId === 'password') &&
+        !credential.user.emailVerified
+      ) {
+        setFirebaseUser(credential.user)
+        setNeedsEmailOtp(true)
+        await sendEmailOtp(await credential.user.getIdToken())
+      }
+    } catch (cause) {
+      setAuthError(cause instanceof Error ? cause.message : 'Could not sign in.')
+    }
+  }
+
+  async function handleVerifyEmailOtp(code: string) {
+    if (!firebaseUser) return
+    setAuthError('')
+    try {
+      const profile = await verifyEmailOtp(await firebaseUser.getIdToken(), code)
+      await reload(firebaseUser)
+      await firebaseUser.getIdToken(true)
+      setNeedsEmailOtp(false)
+      setAuthUser(profile)
+    } catch (cause) {
+      setAuthError(cause instanceof Error ? cause.message : 'Could not verify your email.')
+    }
+  }
+
+  async function handleResendEmailOtp() {
+    if (!firebaseUser) return
+    setAuthError('')
+    try {
+      await sendEmailOtp(await firebaseUser.getIdToken())
+    } catch (cause) {
+      setAuthError(cause instanceof Error ? cause.message : 'Could not send a verification code.')
+    }
+  }
+
+  async function handleSignOut() {
+    if (!firebaseAuth) return
+    try {
+      await signOut(firebaseAuth)
+      setAuthUser(null)
+      setNeedsEmailOtp(false)
+      setError('')
+      setNotice('')
+    } catch (cause) {
+      setAuthError(cause instanceof Error ? cause.message : 'Could not sign out.')
+    }
+  }
+
+  if (!authUser) {
+    return (
+      <AuthScreen
+        configured={isFirebaseConfigured}
+        error={authError}
+        isLoading={isAuthLoading}
+        needsEmailOtp={needsEmailOtp}
+        onEmailSignIn={handleEmailSignIn}
+        onGoogleSignIn={handleGoogleSignIn}
+        onRegister={handleEmailRegister}
+        onResendOtp={handleResendEmailOtp}
+        onSignOut={firebaseUser ? () => void handleSignOut() : undefined}
+        onVerifyOtp={handleVerifyEmailOtp}
+        userEmail={firebaseUser?.email}
+      />
+    )
+  }
 
   async function handleUpload(file: File) {
     setIsUploading(true)
@@ -117,7 +295,9 @@ function App() {
           imageCount={images.length}
           isOnline={isOnline}
           onSearch={setSearch}
+          onSignOut={() => void handleSignOut()}
           search={search}
+          user={authUser}
         />
 
         <main className="mx-auto max-w-[1440px] px-5 pb-16 pt-9 sm:px-8 lg:px-12">

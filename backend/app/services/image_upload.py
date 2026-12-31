@@ -20,7 +20,9 @@ ALLOWED_CONTENT_TYPES = {
 }
 
 
-async def save_image(db: AsyncSession, upload: UploadFile) -> ImageUpload:
+async def save_image(
+    db: AsyncSession, upload: UploadFile, owner_id: str
+) -> ImageUpload:
     if upload.content_type not in ALLOWED_CONTENT_TYPES:
         raise HTTPException(
             status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
@@ -69,6 +71,7 @@ async def save_image(db: AsyncSession, upload: UploadFile) -> ImageUpload:
         filename=upload.filename or storage_name,
         size=size,
         url=f"/images/{upload_id}/file",
+        owner_id=owner_id,
     )
     db.add(image)
     await db.commit()
@@ -76,8 +79,15 @@ async def save_image(db: AsyncSession, upload: UploadFile) -> ImageUpload:
     return image
 
 
-async def get_image(db: AsyncSession, image_id: uuid.UUID) -> ImageUpload:
-    result = await db.execute(select(ImageUpload).where(ImageUpload.id == image_id))
+async def get_image(
+    db: AsyncSession, image_id: uuid.UUID, owner_id: str
+) -> ImageUpload:
+    result = await db.execute(
+        select(ImageUpload).where(
+            ImageUpload.id == image_id,
+            ImageUpload.owner_id == owner_id,
+        )
+    )
     image = result.scalar_one_or_none()
     if image is None:
         raise HTTPException(
@@ -87,9 +97,11 @@ async def get_image(db: AsyncSession, image_id: uuid.UUID) -> ImageUpload:
     return image
 
 
-async def list_images(db: AsyncSession) -> list[ImageUpload]:
+async def list_images(db: AsyncSession, owner_id: str) -> list[ImageUpload]:
     result = await db.execute(
-        select(ImageUpload).order_by(ImageUpload.created_at.desc())
+        select(ImageUpload)
+        .where(ImageUpload.owner_id == owner_id)
+        .order_by(ImageUpload.created_at.desc())
     )
     return list(result.scalars().all())
 
