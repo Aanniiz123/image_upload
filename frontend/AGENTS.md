@@ -14,7 +14,7 @@ Run commands from `frontend/`:
 - Build and type-check: `npm run build`
 - Lint: `npm run lint`
 
-Set `VITE_API_URL` in the local `.env` file to the backend origin (for local development, `http://localhost:8000`). Vite embeds `VITE_*` values into the client at build time; never put secrets in frontend environment variables.
+Set `VITE_API_URL` in the local `.env` file to the backend origin (for local development, `http://127.0.0.1:8000`). Vite embeds `VITE_*` values into the client at build time; never put secrets in frontend environment variables.
 
 ## Implementation guidance
 

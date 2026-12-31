@@ -2,6 +2,10 @@
 .env
 postgres_data
 uploads
+*firebase-adminsdk*.json
+*service-account*.json
+serviceAccount*.json
+multi-agent-f00da-firebase-adminsdk-fbsvc-46fdc8aeb5.json
 
 # Created by https://www.toptal.com/developers/gitignore/api/python
 # Edit at https://www.toptal.com/developers/gitignore?templates=python
