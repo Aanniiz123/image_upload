@@ -1,27 +1,36 @@
 import axios, { type AxiosRequestConfig } from 'axios'
-import type { AuthUser } from '../types/auth'
+import type { AuthTokenResponse, AuthUser, EmailSignupResponse } from '../types/auth'
 import type { ImageRecord } from '../types/image'
-import { firebaseAuth } from './firebase'
+import { getAccessToken } from './authToken'
 
 const API_BASE = (import.meta.env.VITE_API_URL?.trim() || 'http://127.0.0.1:8000').replace(/\/+$/, '')
 const api = axios.create({ baseURL: API_BASE })
 
-api.interceptors.request.use(async (config) => {
-  const user = firebaseAuth?.currentUser
-  if (!user) throw new Error('Sign in to access your image library.')
-  config.headers.Authorization = `Bearer ${await user.getIdToken()}`
+api.interceptors.request.use((config) => {
+  const token = getAccessToken()
+  if (token) config.headers.Authorization = `Bearer ${token}`
   return config
 })
 
 function getErrorMessage(cause: unknown) {
-  if (axios.isAxiosError<{ detail?: string }>(cause)) {
-    if (cause.response?.data?.detail) return cause.response.data.detail
+  if (axios.isAxiosError<{ detail?: string | Array<{ msg?: string }> }>(cause)) {
+    const detail = cause.response?.data?.detail
+    if (typeof detail === 'string' && detail.trim()) return detail
+    if (Array.isArray(detail) && detail[0]?.msg) return detail[0].msg
     if (!cause.response) {
       return 'Cannot reach the backend API. Check that the backend is running.'
     }
     return `Request failed (${cause.response.status}).`
   }
   return cause instanceof Error ? cause.message : 'The request could not be completed.'
+}
+
+export function isAuthenticationError(cause: unknown) {
+  return (
+    cause instanceof Error &&
+    axios.isAxiosError(cause.cause) &&
+    cause.cause.response?.status === 401
+  )
 }
 
 async function request<T>(path: string, config?: AxiosRequestConfig): Promise<T> {
@@ -33,38 +42,74 @@ async function request<T>(path: string, config?: AxiosRequestConfig): Promise<T>
   }
 }
 
-export async function syncAuthenticatedUser(idToken: string) {
+export async function registerWithPassword(email: string, password: string) {
   try {
-    const response = await api.post<AuthUser>('/auth/session', null, {
-      headers: { Authorization: `Bearer ${idToken}` },
-    })
+    const response = await api.post<EmailSignupResponse>('/auth/register', { email, password })
     return response.data
   } catch (cause) {
     throw new Error(getErrorMessage(cause), { cause })
   }
 }
 
-export async function sendEmailOtp(idToken: string) {
+export async function resendRegistrationCode(email: string) {
   try {
-    await api.post('/auth/email/otp', null, {
-      headers: { Authorization: `Bearer ${idToken}` },
-    })
-  } catch (cause) {
-    throw new Error(getErrorMessage(cause), { cause })
-  }
-}
-
-export async function verifyEmailOtp(idToken: string, code: string) {
-  try {
-    const response = await api.post<AuthUser>(
-      '/auth/email/otp/verify',
-      { code },
-      { headers: { Authorization: `Bearer ${idToken}` } },
+    const response = await api.post<{ message: string }>(
+      '/auth/register/resend-verification',
+      { email },
     )
     return response.data
   } catch (cause) {
     throw new Error(getErrorMessage(cause), { cause })
   }
+}
+
+export async function verifyRegistrationEmail(email: string, code: string) {
+  try {
+    const response = await api.post<AuthTokenResponse>('/auth/register/verify-email', {
+      email,
+      code,
+    })
+    return response.data
+  } catch (cause) {
+    throw new Error(getErrorMessage(cause), { cause })
+  }
+}
+
+export async function loginWithPassword(email: string, password: string) {
+  try {
+    const response = await api.post<AuthTokenResponse>('/auth/login', { email, password })
+    return response.data
+  } catch (cause) {
+    throw new Error(getErrorMessage(cause), { cause })
+  }
+}
+
+export async function loginWithGoogle(idToken: string) {
+  try {
+    const response = await api.post<AuthTokenResponse>('/auth/google', { id_token: idToken })
+    return response.data
+  } catch (cause) {
+    throw new Error(getErrorMessage(cause), { cause })
+  }
+}
+
+export async function syncAuthenticatedUser(idToken: string) {
+  try {
+    const response = await api.post<AuthTokenResponse>('/auth/session', null, {
+      headers: { Authorization: `Bearer ${idToken}` },
+    })
+    return response.data
+  } catch (cause) {
+    throw new Error(getErrorMessage(cause), { cause })
+  }
+}
+
+export function logout() {
+  return request<void>('/auth/logout', { method: 'POST' })
+}
+
+export async function fetchCurrentUser() {
+  return request<AuthUser>('/auth/me')
 }
 
 export function fetchImages() {

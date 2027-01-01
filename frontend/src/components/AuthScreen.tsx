@@ -1,44 +1,59 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Aperture, AlertCircle, LoaderCircle, Mail } from 'lucide-react'
+import { isGoogleConfigured, renderGoogleButton } from '../lib/google'
 
 type AuthScreenProps = {
-  configured: boolean
   error: string
   isLoading: boolean
-  needsEmailOtp: boolean
+  verificationEmail: string | null
+  googleFallbackAvailable: boolean
   onEmailSignIn: (email: string, password: string) => Promise<void>
-  onGoogleSignIn: () => Promise<void>
+  onGoogleCredential: (idToken: string) => Promise<void>
+  onGoogleFallback: () => Promise<void>
   onRegister: (email: string, password: string) => Promise<void>
-  onResendOtp: () => Promise<void>
-  onSignOut?: () => void
-  onVerifyOtp: (code: string) => Promise<void>
-  userEmail?: string | null
+  onVerifyEmail: (email: string, code: string) => Promise<void>
+  onResendVerification: (email: string) => Promise<void>
+  onCancelVerification: () => void
 }
 
 export function AuthScreen({
-  configured,
   error,
   isLoading,
-  needsEmailOtp,
+  verificationEmail,
+  googleFallbackAvailable,
   onEmailSignIn,
-  onGoogleSignIn,
+  onGoogleCredential,
+  onGoogleFallback,
   onRegister,
-  onResendOtp,
-  onSignOut,
-  onVerifyOtp,
-  userEmail,
+  onVerifyEmail,
+  onResendVerification,
+  onCancelVerification,
 }: AuthScreenProps) {
   const [isRegistering, setIsRegistering] = useState(false)
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [passwordConfirmation, setPasswordConfirmation] = useState('')
-  const [code, setCode] = useState('')
+  const [verificationCode, setVerificationCode] = useState('')
   const [formError, setFormError] = useState('')
+  const [formNotice, setFormNotice] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const googleButtonRef = useRef<HTMLDivElement>(null)
   const isBusy = isLoading || isSubmitting
+  const googleAvailable = isGoogleConfigured || googleFallbackAvailable
+
+  useEffect(() => {
+    if (!isGoogleConfigured || !googleButtonRef.current || isLoading || verificationEmail) return
+    const parent = googleButtonRef.current
+    void renderGoogleButton(parent, (idToken) => {
+      void runAction(() => onGoogleCredential(idToken))
+    }).catch((cause: unknown) => {
+      setFormError(cause instanceof Error ? cause.message : 'Could not load Google sign-in.')
+    })
+  }, [isLoading, isRegistering, onGoogleCredential, verificationEmail])
 
   async function runAction(action: () => Promise<void>) {
     setFormError('')
+    setFormNotice('')
     setIsSubmitting(true)
     try {
       await action()
@@ -55,14 +70,37 @@ export function AuthScreen({
       setFormError('The passwords do not match.')
       return
     }
+    if (password.length < 8) {
+      setFormError('Use a password with at least 8 characters.')
+      return
+    }
     void runAction(() =>
       isRegistering ? onRegister(email, password) : onEmailSignIn(email, password),
     )
   }
 
-  function submitOtp(event: FormEvent<HTMLFormElement>) {
+  function submitVerification(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    void runAction(() => onVerifyOtp(code))
+    if (!verificationEmail) return
+    const code = verificationCode.trim()
+    if (!/^\d{6}$/.test(code)) {
+      setFormError('Enter the six-digit code from your email.')
+      return
+    }
+    void runAction(() => onVerifyEmail(verificationEmail, code))
+  }
+
+  function resendVerificationCode() {
+    if (!verificationEmail) return
+    void runAction(async () => {
+      await onResendVerification(verificationEmail)
+      setFormNotice('A new verification code has been sent.')
+    })
+  }
+
+  function cancelVerification() {
+    setVerificationCode('')
+    onCancelVerification()
   }
 
   return (
@@ -80,16 +118,16 @@ export function AuthScreen({
           Your creative space
         </p>
         <h1 className="mt-3 text-3xl font-semibold tracking-[-0.045em]">
-          {needsEmailOtp
-            ? 'Check your email.'
+          {verificationEmail
+            ? 'Verify your email.'
             : isRegistering
               ? 'Create your account.'
               : 'Welcome back.'}
         </h1>
         <p className="mt-3 text-sm leading-relaxed text-[#99978d]">
-          {needsEmailOtp
-            ? `Enter the six-digit verification code sent to ${userEmail || 'your email address'}. It expires in 10 minutes.`
-            : 'Sign in with Google or use your email to keep your image library private.'}
+          {verificationEmail
+            ? `Enter the six-digit code sent to ${verificationEmail}.`
+            : 'Sign in with Google or create an email account. Your image library stays private.'}
         </p>
 
         {(error || formError) && (
@@ -101,10 +139,15 @@ export function AuthScreen({
             <span>{formError || error}</span>
           </div>
         )}
-        {!configured && (
+        {formNotice && (
+          <p className="mt-4 text-sm text-[#a4cf9b]" role="status">
+            {formNotice}
+          </p>
+        )}
+        {!googleAvailable && (
           <p className="mt-6 rounded-xl border border-[#f4cc45]/20 bg-[#f4cc45]/[0.06] px-4 py-3 text-sm text-[#f5df8d]">
-            Firebase is not configured. Add the Firebase web app values to
-            <code className="mx-1">frontend/.env</code> and restart the frontend.
+            Google sign-in needs <code className="mx-1">VITE_GOOGLE_CLIENT_ID</code> in
+            <code className="mx-1">frontend/.env</code>.             Email signup requires backend SMTP settings so we can send the verification code.
           </p>
         )}
 
@@ -113,40 +156,51 @@ export function AuthScreen({
             <LoaderCircle aria-hidden="true" className="h-4 w-4 animate-spin text-[#f4cc45]" />
             Verifying your account…
           </div>
-        ) : needsEmailOtp ? (
-          <form className="mt-7 space-y-4" onSubmit={submitOtp}>
-            <label className="block text-xs font-medium text-[#cfccc1]" htmlFor="email-otp">
-              Verification code
-            </label>
-            <input
-              autoComplete="one-time-code"
-              className="h-12 w-full rounded-xl border border-white/[0.08] bg-[#11110f] px-4 text-center text-lg tracking-[0.4em] text-white outline-none focus:border-[#f4cc45]/50"
-              id="email-otp"
-              inputMode="numeric"
-              maxLength={6}
-              onChange={(event) => setCode(event.target.value.replace(/\D/g, '').slice(0, 6))}
-              pattern="[0-9]{6}"
-              placeholder="000000"
-              required
-              value={code}
-            />
+        ) : verificationEmail ? (
+          <div className="mt-7 space-y-4">
+            <form className="space-y-4" onSubmit={submitVerification}>
+              <label
+                className="block space-y-2 text-xs font-medium text-[#cfccc1]"
+                htmlFor="verification-code"
+              >
+                Verification code
+                <input
+                  autoComplete="one-time-code"
+                  className="h-11 w-full rounded-xl border border-white/[0.08] bg-[#11110f] px-3 text-center text-lg tracking-[0.35em] text-white outline-none focus:border-[#f4cc45]/50"
+                  id="verification-code"
+                  inputMode="numeric"
+                  maxLength={6}
+                  onChange={(event) => setVerificationCode(event.target.value.replace(/\D/g, ''))}
+                  pattern="[0-9]{6}"
+                  required
+                  value={verificationCode}
+                />
+              </label>
+              <button
+                className="flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#f4cc45] px-4 text-sm font-semibold text-[#17160f] transition hover:bg-[#ffda5c] disabled:cursor-not-allowed disabled:opacity-50"
+                disabled={isBusy}
+                type="submit"
+              >
+                {isSubmitting && <LoaderCircle aria-hidden="true" className="h-4 w-4 animate-spin" />}
+                Verify email
+              </button>
+            </form>
             <button
-              className="flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#f4cc45] px-4 text-sm font-semibold text-[#17160f] transition hover:bg-[#ffda5c] disabled:cursor-not-allowed disabled:opacity-50"
-              disabled={!configured || isBusy || code.length !== 6}
-              type="submit"
-            >
-              {isSubmitting && <LoaderCircle aria-hidden="true" className="h-4 w-4 animate-spin" />}
-              Verify email
-            </button>
-            <button
-              className="w-full py-2 text-sm text-[#c1bdad] transition hover:text-white disabled:opacity-50"
+              className="w-full py-2 text-sm text-[#d7d4c9] transition hover:text-white disabled:opacity-50"
               disabled={isBusy}
-              onClick={() => void runAction(onResendOtp)}
+              onClick={resendVerificationCode}
               type="button"
             >
               Resend code
             </button>
-          </form>
+            <button
+              className="w-full py-2 text-xs text-[#85837a] transition hover:text-white"
+              onClick={cancelVerification}
+              type="button"
+            >
+              Back to registration
+            </button>
+          </div>
         ) : (
           <>
             <div className="mt-7 grid grid-cols-2 rounded-xl border border-white/[0.08] bg-[#11110f] p-1">
@@ -195,7 +249,7 @@ export function AuthScreen({
                   autoComplete={isRegistering ? 'new-password' : 'current-password'}
                   className="h-11 w-full rounded-xl border border-white/[0.08] bg-[#11110f] px-3 text-sm text-white outline-none focus:border-[#f4cc45]/50"
                   id="password"
-                  minLength={6}
+                  minLength={8}
                   onChange={(event) => setPassword(event.target.value)}
                   required
                   type="password"
@@ -212,7 +266,7 @@ export function AuthScreen({
                     autoComplete="new-password"
                     className="h-11 w-full rounded-xl border border-white/[0.08] bg-[#11110f] px-3 text-sm text-white outline-none focus:border-[#f4cc45]/50"
                     id="password-confirmation"
-                    minLength={6}
+                    minLength={8}
                     onChange={(event) => setPasswordConfirmation(event.target.value)}
                     required
                     type="password"
@@ -222,7 +276,7 @@ export function AuthScreen({
               )}
               <button
                 className="flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#f4cc45] px-4 text-sm font-semibold text-[#17160f] transition hover:bg-[#ffda5c] disabled:cursor-not-allowed disabled:opacity-50"
-                disabled={!configured || isBusy}
+                disabled={isBusy}
                 type="submit"
               >
                 {isSubmitting && <LoaderCircle aria-hidden="true" className="h-4 w-4 animate-spin" />}
@@ -235,30 +289,25 @@ export function AuthScreen({
               or continue with
               <span className="h-px flex-1 bg-white/[0.08]" />
             </div>
-            <button
-              className="flex h-11 w-full items-center justify-center gap-3 rounded-xl border border-white/[0.1] text-sm font-medium text-[#e5e2d8] transition hover:bg-white/[0.04] disabled:cursor-not-allowed disabled:opacity-50"
-              disabled={!configured || isBusy}
-              onClick={() => void runAction(onGoogleSignIn)}
-              type="button"
-            >
-              <span aria-hidden="true" className="text-base font-bold">G</span>
-              Continue with Google
-            </button>
+            {isGoogleConfigured ? (
+              <div className="flex min-h-11 justify-center overflow-hidden rounded-xl" ref={googleButtonRef} />
+            ) : (
+              <button
+                className="flex h-11 w-full items-center justify-center gap-3 rounded-xl border border-white/[0.1] text-sm font-medium text-[#e5e2d8] transition hover:bg-white/[0.04] disabled:cursor-not-allowed disabled:opacity-50"
+                disabled={!googleFallbackAvailable || isBusy}
+                onClick={() => void runAction(onGoogleFallback)}
+                type="button"
+              >
+                <span aria-hidden="true" className="text-base font-bold">G</span>
+                Continue with Google
+              </button>
+            )}
           </>
         )}
 
-        {userEmail && onSignOut && (
-          <button
-            className="mt-3 w-full py-2 text-sm text-[#99978d] transition hover:text-white"
-            onClick={onSignOut}
-            type="button"
-          >
-            Sign out of {userEmail}
-          </button>
-        )}
         <p className="mt-7 flex items-center justify-center gap-1.5 text-center text-[11px] leading-relaxed text-[#77766d]">
           <Mail aria-hidden="true" className="h-3.5 w-3.5" />
-          Registration requires a one-time email code.
+          Your session stays on this device until you sign out.
         </p>
       </section>
     </main>

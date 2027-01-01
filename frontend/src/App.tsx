@@ -1,14 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { AlertCircle, ImagePlus, LoaderCircle } from 'lucide-react'
 import {
-  createUserWithEmailAndPassword,
   GoogleAuthProvider,
-  onAuthStateChanged,
-  reload,
-  signInWithEmailAndPassword,
+  getRedirectResult,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
-  type User,
+  type UserCredential,
 } from 'firebase/auth'
 import { AuthScreen } from './components/AuthScreen'
 import { AppSidebar } from './components/AppSidebar'
@@ -18,23 +16,55 @@ import { Topbar } from './components/Topbar'
 import { UploadDropzone } from './components/UploadDropzone'
 import {
   deleteImage,
+  fetchCurrentUser,
   fetchImages,
   fetchServiceStatus,
-  sendEmailOtp,
+  isAuthenticationError,
+  logout,
+  loginWithGoogle,
+  loginWithPassword,
+  registerWithPassword,
+  resendRegistrationCode,
   syncAuthenticatedUser,
   uploadImage,
-  verifyEmailOtp,
+  verifyRegistrationEmail,
 } from './lib/api'
+import { clearAccessToken, getAccessToken, setAccessToken } from './lib/authToken'
 import { firebaseAuth, isFirebaseConfigured } from './lib/firebase'
 import type { AuthUser } from './types/auth'
 import type { ImageRecord, LibraryFilter } from './types/image'
 
+async function sessionFromFirebaseCredential(credential: UserCredential) {
+  const google = GoogleAuthProvider.credentialFromResult(credential)
+  if (google?.idToken) return loginWithGoogle(google.idToken)
+  return syncAuthenticatedUser(await credential.user.getIdToken(true))
+}
+
+function firebaseAuthError(cause: unknown) {
+  if (typeof cause === 'object' && cause && 'code' in cause) {
+    switch ((cause as { code?: string }).code) {
+      case 'auth/popup-blocked':
+        return 'The Google sign-in popup was blocked. Allow popups and try again.'
+      case 'auth/popup-closed-by-user':
+        return 'Google sign-in was closed before it finished.'
+      case 'auth/unauthorized-domain':
+        return 'This site is not authorized for Google sign-in. Add it to Firebase authorized domains.'
+      case 'auth/operation-not-allowed':
+        return 'Google sign-in is not enabled for this Firebase project.'
+      case 'auth/cancelled-popup-request':
+        return 'Google sign-in was interrupted. Try again.'
+      default:
+        break
+    }
+  }
+  return cause instanceof Error ? cause.message : 'Google sign-in failed.'
+}
+
 function App() {
-  const [firebaseUser, setFirebaseUser] = useState<User | null>(null)
   const [authUser, setAuthUser] = useState<AuthUser | null>(null)
-  const [isAuthLoading, setIsAuthLoading] = useState(isFirebaseConfigured)
+  const [verificationEmail, setVerificationEmail] = useState<string | null>(null)
+  const [isAuthLoading, setIsAuthLoading] = useState(true)
   const [authError, setAuthError] = useState('')
-  const [needsEmailOtp, setNeedsEmailOtp] = useState(false)
   const [images, setImages] = useState<ImageRecord[]>([])
   const [filter, setFilter] = useState<LibraryFilter>('all')
   const [search, setSearch] = useState('')
@@ -45,52 +75,59 @@ function App() {
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
 
+  const applySession = useCallback((token: string, user: AuthUser) => {
+    setAccessToken(token)
+    setAuthUser(user)
+    setVerificationEmail(null)
+    setAuthError('')
+  }, [])
+
   useEffect(() => {
-    if (!firebaseAuth) return
-
     let active = true
-    const unsubscribe = onAuthStateChanged(firebaseAuth, (user) => {
-      if (!active) return
-      setFirebaseUser(user)
-      setAuthUser(null)
-      setAuthError('')
-      setNeedsEmailOtp(false)
-      setImages([])
-      setSelectedImage(null)
-      setIsLoading(Boolean(user))
-      setIsOnline(null)
-      setError('')
-      if (!user) {
-        setIsAuthLoading(false)
-        return
-      }
 
-      setIsAuthLoading(true)
-      void (async () => {
+    async function restoreSession() {
+      const storedToken = getAccessToken()
+      if (storedToken) {
         try {
-          const emailPasswordUser = user.providerData.some(
-            (provider) => provider.providerId === 'password',
-          )
-          if (emailPasswordUser) await reload(user)
-          if (emailPasswordUser && !user.emailVerified) {
-            setNeedsEmailOtp(true)
+          const profile = await fetchCurrentUser()
+          if (active) setAuthUser(profile)
+          return
+        } catch (cause) {
+          if (isAuthenticationError(cause)) {
+            clearAccessToken()
+          } else {
+            if (active) {
+              setAuthError(
+                cause instanceof Error
+                  ? cause.message
+                  : 'Could not verify your saved session. Refresh to try again.',
+              )
+            }
             return
           }
-          const profile = await syncAuthenticatedUser(await user.getIdToken())
-          if (active) setAuthUser(profile)
-        } catch (cause: unknown) {
-          if (active) setAuthError(cause instanceof Error ? cause.message : 'Google sign-in failed.')
-        } finally {
-          if (active) setIsAuthLoading(false)
         }
-      })()
+      }
+
+      if (!firebaseAuth) return
+      try {
+        const redirect = await getRedirectResult(firebaseAuth)
+        if (!redirect?.user) return
+        const session = await sessionFromFirebaseCredential(redirect)
+        if (active) applySession(session.access_token, session.user)
+        await signOut(firebaseAuth)
+      } catch (cause: unknown) {
+        if (active) setAuthError(firebaseAuthError(cause))
+      }
+    }
+
+    void restoreSession().finally(() => {
+      if (active) setIsAuthLoading(false)
     })
 
     return () => {
       active = false
-      unsubscribe()
     }
-  }, [])
+  }, [applySession])
 
   const refreshImages = useCallback(async () => {
     setIsLoading(true)
@@ -146,105 +183,96 @@ function App() {
 
   const totalSize = images.reduce((total, image) => total + image.size, 0)
 
-  async function handleGoogleSignIn() {
-    if (!firebaseAuth) return
+  const handleGoogleCredential = useCallback(async (idToken: string) => {
     setAuthError('')
+    const session = await loginWithGoogle(idToken)
+    applySession(session.access_token, session.user)
+  }, [applySession])
+
+  async function handleGoogleFallback() {
+    if (!firebaseAuth) {
+      setAuthError('Google sign-in is not configured.')
+      return
+    }
+    setAuthError('')
+    const provider = new GoogleAuthProvider()
+    provider.setCustomParameters({ prompt: 'select_account' })
     try {
-      if (firebaseUser) {
-        const profile = await syncAuthenticatedUser(await firebaseUser.getIdToken(true))
-        setAuthUser(profile)
+      const credential = await signInWithPopup(firebaseAuth, provider)
+      const session = await sessionFromFirebaseCredential(credential)
+      applySession(session.access_token, session.user)
+      await signOut(firebaseAuth)
+    } catch (cause) {
+      const code = typeof cause === 'object' && cause && 'code' in cause ? (cause as { code?: string }).code : ''
+      if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
+        await signInWithRedirect(firebaseAuth, provider)
         return
       }
-      const provider = new GoogleAuthProvider()
-      provider.setCustomParameters({ prompt: 'select_account' })
-      await signInWithPopup(firebaseAuth, provider)
-    } catch (cause) {
-      setAuthError(cause instanceof Error ? cause.message : 'Google sign-in failed.')
+      setAuthError(firebaseAuthError(cause))
     }
   }
 
   async function handleEmailRegister(email: string, password: string) {
-    if (!firebaseAuth) return
     setAuthError('')
-    try {
-      const credential = await createUserWithEmailAndPassword(firebaseAuth, email, password)
-      setFirebaseUser(credential.user)
-      setNeedsEmailOtp(true)
-      await sendEmailOtp(await credential.user.getIdToken())
-    } catch (cause) {
-      setAuthError(cause instanceof Error ? cause.message : 'Could not create your account.')
-    }
+    const registration = await registerWithPassword(email, password)
+    setVerificationEmail(registration.email)
+  }
+
+  async function handleVerifyEmail(email: string, code: string) {
+    const session = await verifyRegistrationEmail(email, code)
+    applySession(session.access_token, session.user)
+  }
+
+  async function handleResendVerification(email: string) {
+    await resendRegistrationCode(email)
   }
 
   async function handleEmailSignIn(email: string, password: string) {
-    if (!firebaseAuth) return
     setAuthError('')
-    try {
-      const credential = await signInWithEmailAndPassword(firebaseAuth, email, password)
-      if (
-        credential.user.providerData.some((provider) => provider.providerId === 'password') &&
-        !credential.user.emailVerified
-      ) {
-        setFirebaseUser(credential.user)
-        setNeedsEmailOtp(true)
-        await sendEmailOtp(await credential.user.getIdToken())
-      }
-    } catch (cause) {
-      setAuthError(cause instanceof Error ? cause.message : 'Could not sign in.')
-    }
-  }
-
-  async function handleVerifyEmailOtp(code: string) {
-    if (!firebaseUser) return
-    setAuthError('')
-    try {
-      const profile = await verifyEmailOtp(await firebaseUser.getIdToken(), code)
-      await reload(firebaseUser)
-      await firebaseUser.getIdToken(true)
-      setNeedsEmailOtp(false)
-      setAuthUser(profile)
-    } catch (cause) {
-      setAuthError(cause instanceof Error ? cause.message : 'Could not verify your email.')
-    }
-  }
-
-  async function handleResendEmailOtp() {
-    if (!firebaseUser) return
-    setAuthError('')
-    try {
-      await sendEmailOtp(await firebaseUser.getIdToken())
-    } catch (cause) {
-      setAuthError(cause instanceof Error ? cause.message : 'Could not send a verification code.')
-    }
+    const session = await loginWithPassword(email, password)
+    applySession(session.access_token, session.user)
   }
 
   async function handleSignOut() {
-    if (!firebaseAuth) return
+    const warnings: string[] = []
     try {
-      await signOut(firebaseAuth)
-      setAuthUser(null)
-      setNeedsEmailOtp(false)
-      setError('')
-      setNotice('')
-    } catch (cause) {
-      setAuthError(cause instanceof Error ? cause.message : 'Could not sign out.')
+      await logout()
+    } catch {
+      warnings.push(
+        'Server sign-out failed; this session may remain valid until its token expires.',
+      )
     }
+
+    clearAccessToken()
+    setAuthUser(null)
+    setImages([])
+    setSelectedImage(null)
+    setError('')
+    setNotice('')
+    if (firebaseAuth?.currentUser) {
+      try {
+        await signOut(firebaseAuth)
+      } catch {
+        warnings.push('Google sign-out did not finish.')
+      }
+    }
+    setAuthError(warnings.join(' '))
   }
 
   if (!authUser) {
     return (
       <AuthScreen
-        configured={isFirebaseConfigured}
         error={authError}
+        googleFallbackAvailable={isFirebaseConfigured}
         isLoading={isAuthLoading}
-        needsEmailOtp={needsEmailOtp}
+        onCancelVerification={() => setVerificationEmail(null)}
         onEmailSignIn={handleEmailSignIn}
-        onGoogleSignIn={handleGoogleSignIn}
+        onGoogleCredential={handleGoogleCredential}
+        onGoogleFallback={() => handleGoogleFallback()}
         onRegister={handleEmailRegister}
-        onResendOtp={handleResendEmailOtp}
-        onSignOut={firebaseUser ? () => void handleSignOut() : undefined}
-        onVerifyOtp={handleVerifyEmailOtp}
-        userEmail={firebaseUser?.email}
+        onResendVerification={handleResendVerification}
+        onVerifyEmail={handleVerifyEmail}
+        verificationEmail={verificationEmail}
       />
     )
   }
