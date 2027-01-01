@@ -28,14 +28,19 @@ uv run uvicorn app.app:app --reload
 
 The backend reads `DATABASE_URL` from `backend/.env`. The example file is configured for the local PostgreSQL container. Keep real credentials in `.env`, not in source control.
 
-#### Firebase authentication setup
+#### Authentication setup
 
-1. In the Firebase console, enable **Authentication → Sign-in method → Google** and **Email/Password**, then add your frontend domains under **Authorized domains**.
-2. Register a Firebase Web app and copy its web configuration into `frontend/.env` using the `VITE_FIREBASE_*` values in `frontend/.env.example`.
-3. Create a Firebase Admin service-account key from **Project settings → Service accounts**. Keep the JSON file in `backend/` and set `FIREBASE_SERVICE_ACCOUNT_PATH` in `backend/.env` to its path relative to that directory. Service-account JSON files must never be committed or shared.
+Email registration and login are handled by the API with JWT sessions. New email accounts must verify a six-digit code before they can sign in or access the library. Configure `SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM_EMAIL`, and any required SMTP credentials in `backend/.env`; `OTP_HASH_SECRET` must also be a random secret of at least 32 bytes. Set `JWT_SECRET` to a random secret of at least 16 bytes (for example, `python -c "import secrets; print(secrets.token_urlsafe(16))"`). Optional `JWT_EXPIRE_MINUTES` defaults to 7 days.
 
-Firebase handles Google and email/password authentication in the browser. FastAPI verifies Firebase ID tokens with the Admin SDK and stores the user's Firebase UID, email, display name, profile photo URL, sign-in provider, email-verification status, and login timestamps in PostgreSQL. Email/password registration requires a six-digit code sent through the configured SMTP server; codes expire after 10 minutes, can be resent once per minute, and allow at most five attempts. Set `SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM_EMAIL`, `SMTP_USERNAME`, and `SMTP_PASSWORD` in `backend/.env`. For Gmail, use an app password rather than your account password. Set `OTP_HASH_SECRET` to a random secret (for example, generate one with `python -c "import secrets; print(secrets.token_urlsafe(32))"`). ID tokens, OTP codes, and service-account private keys are not stored in the database. No Google OAuth client secret is needed.
-The backend setup command above applies the database migrations for users, OTP challenges, and image ownership.
+Google sign-in uses a Google OAuth web client ID:
+
+1. In Google Cloud Console, create an OAuth 2.0 Web client.
+2. Add your frontend origins (for local development, `http://localhost:5173` and `http://127.0.0.1:5173`) under **Authorized JavaScript origins**.
+3. Set the same client ID in `frontend/.env` as `VITE_GOOGLE_CLIENT_ID` and in `backend/.env` as `GOOGLE_CLIENT_ID`.
+
+Firebase remains an optional fallback for Google popup/redirect sign-in. If you use it, enable Google in Firebase Authentication, add authorized domains, copy the web app values into `VITE_FIREBASE_*`, and set `FIREBASE_SERVICE_ACCOUNT_PATH` to a service-account JSON file that is never committed.
+
+The backend setup command above applies the database migrations for users, email verification challenges, token revocation, and image ownership. Signing out revokes all currently issued API JWTs for that account.
 
 The API will be available at `http://127.0.0.1:8000`. Interactive API documentation is at `http://127.0.0.1:8000/docs`.
 
@@ -56,7 +61,7 @@ The frontend reads `VITE_API_URL` from `frontend/.env`. For local development, s
 VITE_API_URL=http://127.0.0.1:8000
 ```
 
-Set the Firebase web app values as described above. The frontend sends Firebase ID tokens to FastAPI using Axios. User image metadata, uploads, downloads, and deletions are restricted to the authenticated owner.
+Set `VITE_GOOGLE_CLIENT_ID` and, if you use the Firebase fallback, the `VITE_FIREBASE_*` values as described above. After sign-in, the frontend stores the API JWT and sends it with Axios. User image metadata, uploads, downloads, and deletions are restricted to the authenticated owner.
 
 Open the development URL printed by Vite (typically `http://localhost:5173`).
 
@@ -66,9 +71,15 @@ Open the development URL printed by Vite (typically `http://localhost:5173`).
 | --- | --- | --- |
 | `GET` | `/` | Basic API health check |
 | `GET` | `/db` | Check the database connection |
-| `POST` | `/auth/session` | Verify Google or verified email/password sign-in and save the user profile |
-| `POST` | `/auth/email/otp` | Send an email verification code |
-| `POST` | `/auth/email/otp/verify` | Verify the registration code |
+| `POST` | `/auth/register` | Register with email and password and send a verification code |
+| `POST` | `/auth/register/resend-verification` | Resend a registration verification code |
+| `POST` | `/auth/register/verify-email` | Verify a registration code and return a JWT |
+| `POST` | `/auth/login` | Sign in with email and password and return a JWT |
+| `POST` | `/auth/google` | Verify a Google ID token and return a JWT |
+| `POST` | `/auth/session` | Verify a Firebase ID token and return a JWT |
+| `POST` | `/auth/logout` | Revoke outstanding API JWTs for the account |
+| `POST` | `/auth/email/otp/send` | Send an email verification code for legacy Firebase email accounts |
+| `POST` | `/auth/email/otp/verify` | Verify the registration code for legacy Firebase email accounts |
 | `GET` | `/auth/me` | Get the authenticated user profile |
 | `GET` | `/images` | List the authenticated user's image metadata |
 | `POST` | `/images/upload` | Upload an image for the authenticated user |
