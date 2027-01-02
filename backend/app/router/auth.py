@@ -32,6 +32,7 @@ from app.services.auth import (
 router = APIRouter(prefix="/auth", tags=["auth"])
 bearer = HTTPBearer()
 
+anish = "hello"
 
 @router.post(
     "/register",
